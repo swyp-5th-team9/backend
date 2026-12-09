@@ -5,6 +5,11 @@ on:
     # 매일 KST 02:00 = UTC 17:00
     - cron: "0 17 * * *"
   workflow_dispatch:
+    inputs:
+      backfill_months:
+        description: "임시 백필 월 (예: 2026-09,2026-10,2026-11). 비우면 당월+익월"
+        required: false
+        default: ""
 
 concurrency:
   group: crawler-sync
@@ -14,7 +19,7 @@ jobs:
   sync:
     name: Sync current + next month
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
 
     steps:
       - name: Checkout
@@ -76,16 +81,28 @@ jobs:
           DB_URL: jdbc:postgresql://localhost:15432/sportspub_db
           DB_USERNAME: ${{ secrets.DB_USERNAME }}
           DB_PASSWORD: ${{ secrets.DB_PASSWORD }}
+          CRAWLER_BACKFILL_MONTHS: ${{ github.event.inputs.backfill_months || '' }}
         run: |
           set -o pipefail
           LOG=/tmp/crawler.log
+          BACKFILL="${CRAWLER_BACKFILL_MONTHS:-}"
+          if [ -n "$BACKFILL" ]; then
+            # "2026-09,2026-10,2026-11" → 개월 수
+            EXPECTED=$(echo "$BACKFILL" | awk -F',' '{print NF}')
+            echo "backfill months=$BACKFILL expected=$EXPECTED"
+          else
+            EXPECTED=2
+            echo "default sync: current + next month (expected=$EXPECTED)"
+          fi
+
           ./gradlew :crawler:bootRun --no-daemon > "$LOG" 2>&1 &
           GRADLE_PID=$!
 
-          # 동기화 완료 로그 2회(당월 + 익월) 대기, 최대 10분
-          for i in $(seq 1 120); do
-            if [ "$(grep -c '동기화 완료' "$LOG" 2>/dev/null || echo 0)" -ge 2 ]; then
-              echo "sync finished"
+          # 월별 "동기화 완료" 로그 대기 (백필 3개월이면 3회). 최대 15분
+          for i in $(seq 1 180); do
+            DONE=$(grep -c '동기화 완료' "$LOG" 2>/dev/null || echo 0)
+            if [ "$DONE" -ge "$EXPECTED" ]; then
+              echo "sync finished ($DONE/$EXPECTED)"
               break
             fi
             if ! kill -0 "$GRADLE_PID" 2>/dev/null; then
@@ -104,10 +121,10 @@ jobs:
           kill -KILL "$GRADLE_PID" 2>/dev/null || true
 
           echo "=== crawler log tail ==="
-          tail -n 50 "$LOG"
+          tail -n 80 "$LOG"
 
-          if [ "$(grep -c '동기화 완료' "$LOG" 2>/dev/null || echo 0)" -lt 2 ]; then
-            echo "sync did not complete within timeout"
+          if [ "$(grep -c '동기화 완료' "$LOG" 2>/dev/null || echo 0)" -lt "$EXPECTED" ]; then
+            echo "sync did not complete within timeout (need $EXPECTED)"
             exit 1
           fi
 

@@ -6,6 +6,8 @@
 ## 스케줄
 - `cron: "0 17 * * *"` (UTC 17시 = **KST 02시**)
 - `workflow_dispatch` 로 수동 실행 가능
+  - 입력 `backfill_months` 예: `2026-09,2026-10,2026-11` → 해당 월만 재동기화 (우천취소 오판 복구용)
+  - 비우면 기본(당월+익월)
 - 동시 실행 방지: `concurrency: crawler-sync`
 
 ## 아키텍처
@@ -19,7 +21,8 @@ RDS (sportspub_db)
 ```
 
 runner 에서 `./gradlew :crawler:bootRun` 을 `SPRING_PROFILES_ACTIVE=local` 로 실행.
-`CrawlerRunner` 가 `@Profile("local")` 이라 부팅 즉시 `syncCurrentAndNextMonth()` 를 호출합니다.
+`CrawlerRunner` 가 `@Profile("local")` 이라 부팅 즉시 동기화합니다.
+`CRAWLER_BACKFILL_MONTHS`(또는 `crawler.backfill-months`)가 있으면 그 월만 `syncMonth` 하고, 없으면 `syncCurrentAndNextMonth()` 입니다.
 
 ## 실행 스텝 요약
 1. Checkout **`main`** · JDK 21 setup
