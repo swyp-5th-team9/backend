@@ -193,19 +193,32 @@ public class KboPlaywrightProvider implements GameDataProvider {
 
     /**
      * 점수/취소 파싱.
-     * - 우천·취소는 보통 {@code em}이 아니라 비고(마지막 td)에만 표기된다.
+     * - 점수가 있으면 정상 종료(FINISHED) 우선 — 비고에 방송사 등이 있어도 점수를 살린다.
+     * - 점수 없고 취소 키워드만 있을 때 CANCELED.
      * - 두 자리 점수(10+)는 win/lose/same span 전체 텍스트를 사용한다.
      */
     private ScoreParseResult parseScore(ElementHandle playCell, String remark) {
         ElementHandle scoreEm = playCell.querySelector("em");
         String emText = scoreEm == null ? "" : scoreEm.innerText().replace('\n', ' ').trim();
 
-        // KBO는 우천취소/그라운드사정 등을 em이 아니라 비고(마지막 td)에 넣는다. 정상 종료 비고는 "-".
+        // 1) 점수 있으면 FINISHED (방송 비고 때문에 취소용 막지 않음)
+        ScoreParseResult finished = tryParseFinishedScore(scoreEm, emText);
+        if (finished != null) {
+            return finished;
+        }
+
+        // 2) 점수 없을 때만 취소 키워드 검사 (비고/em)
         if (isCanceledText(emText) || isCanceledRemark(remark)) {
             return ScoreParseResult.canceled();
         }
+
+        return ScoreParseResult.scheduled();
+    }
+
+    /** em 에서 원정/홈 점수를 읽으면 FINISHED, 못 읽으면 null. */
+    private ScoreParseResult tryParseFinishedScore(ElementHandle scoreEm, String emText) {
         if (scoreEm == null) {
-            return ScoreParseResult.scheduled();
+            return null;
         }
 
         List<ElementHandle> classed = scoreEm.querySelectorAll(
@@ -230,7 +243,6 @@ public class KboPlaywrightProvider implements GameDataProvider {
             return ScoreParseResult.finished(numericDirect.get(0), numericDirect.get(1));
         }
 
-        // 예: "5vs10", "5:10"
         java.util.regex.Matcher matcher = java.util.regex.Pattern
                 .compile("(\\d+)\\s*(?:vs|:|：)\\s*(\\d+)", java.util.regex.Pattern.CASE_INSENSITIVE)
                 .matcher(emText.replace(" ", ""));
@@ -241,16 +253,20 @@ public class KboPlaywrightProvider implements GameDataProvider {
             );
         }
 
-        return ScoreParseResult.scheduled();
+        return null;
     }
 
     private boolean isCanceledText(String text) {
         if (text == null || text.isBlank()) {
             return false;
         }
-        return text.contains("취소") || text.contains("우천");
+        return containsCancelKeyword(text);
     }
 
+    /**
+     * 비고 취소 판정.
+     * 방송사명 등 일반 문구는 무시하고, 취소 사유 키워드가 있을 때만 CANCELED.
+     */
     private boolean isCanceledRemark(String remark) {
         if (remark == null) {
             return false;
@@ -259,8 +275,17 @@ public class KboPlaywrightProvider implements GameDataProvider {
         if (trimmed.isEmpty() || "-".equals(trimmed)) {
             return false;
         }
-        // 비고에 사유 문구가 있으면 취소 (우천취소, 그라운드사정 등)
-        return true;
+        return containsCancelKeyword(trimmed);
+    }
+
+    private boolean containsCancelKeyword(String text) {
+        return text.contains("취소")
+                || text.contains("우천")
+                || text.contains("그라운드")
+                || text.contains("강풍")
+                || text.contains("미세먼지")
+                || text.contains("안개")
+                || text.contains("폭염");
     }
 
     private Integer parseIntOrNull(String raw) {
